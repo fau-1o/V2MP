@@ -37,6 +37,24 @@ independent samples:
   ``<rdf:Description>``) rather than all hoisted onto the root element
   the way a generic serializer (including ``lxml``) would produce them.
 
+By default, a second, OLDER set of Google attributes is also written
+alongside the current ones: ``GCamera:MicroVideo``/
+``MicroVideoVersion``/``MicroVideoOffset``/
+``MicroVideoPresentationTimestampUs``. This is Google's legacy Motion
+Photo format (used by early Pixel devices' ``MVIMG_*.jpg`` files, before
+the current ``GCamera:MotionPhoto`` + ``Container:Directory`` format
+replaced it). Unlike the Xiaomi/Container-Item fixes above, this
+addition is a HYPOTHESIS, not a byte-confirmed fix: it's a response to a
+report that WhatsApp -- whose own Motion Photo support only rolled out
+in beta around August 2025 -- recognizes files from Google Photos/Xiaomi
+Gallery/TikTok as Motion Photos, but not this tool's output. Since
+WhatsApp's detector is new and unconfirmed, and adding extra XMP
+attributes is harmless to readers that only look for the current format
+(RDF/XML attributes an unfamiliar reader doesn't recognize are simply
+ignored), writing both is a reasonable low-risk broadening of
+compatibility. ``MicroVideoOffset`` carries the same value as
+``Item:Length`` (both describe the appended video's byte size).
+
 Only two integers are ever substituted into the template (video length
 and presentation timestamp), both coerced through ``int()`` first, so
 there is no XML injection surface despite this being string-based rather
@@ -50,9 +68,10 @@ from lxml import etree
 from .config import NS_CONTAINER, NS_CONTAINER_ITEM, NS_GCAMERA, NS_RDF
 
 #: Literal XMP template, matching a genuine Xiaomi sample byte-for-byte
-#: apart from the two substituted integers. Do not reformat/reindent this
-#: string -- every space and newline here was reproduced from a real,
-#: fully-dumped APP1-XMP segment.
+#: (when ``include_legacy_microvideo_tags=False``) apart from the two
+#: substituted integers. Do not reformat/reindent this string -- every
+#: space and newline here was reproduced from a real, fully-dumped
+#: APP1-XMP segment.
 _XMP_TEMPLATE = (
     '<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Adobe XMP Core 5.1.0-jc003">\n'
     '  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\n'
@@ -62,7 +81,7 @@ _XMP_TEMPLATE = (
     '        xmlns:Item="http://ns.google.com/photos/1.0/container/item/"\n'
     '      GCamera:MotionPhoto="1"\n'
     '      GCamera:MotionPhotoVersion="1"\n'
-    '      GCamera:MotionPhotoPresentationTimestampUs="{timestamp_us}">\n'
+    '      GCamera:MotionPhotoPresentationTimestampUs="{timestamp_us}"{legacy_block}>\n'
     "      <Container:Directory>\n"
     "        <rdf:Seq>\n"
     '          <rdf:li rdf:parseType="Resource">\n'
@@ -84,10 +103,21 @@ _XMP_TEMPLATE = (
     "</x:xmpmeta>"
 )
 
+#: Extra ``rdf:Description`` attributes for Google's legacy MicroVideo
+#: format, inserted right after the current-format attributes when
+#: ``include_legacy_microvideo_tags=True``. See the module docstring.
+_LEGACY_MICROVIDEO_BLOCK = (
+    '\n      GCamera:MicroVideo="1"'
+    '\n      GCamera:MicroVideoVersion="1"'
+    '\n      GCamera:MicroVideoOffset="{video_length}"'
+    '\n      GCamera:MicroVideoPresentationTimestampUs="{timestamp_us}"'
+)
+
 
 def build_motion_photo_xmp(
     video_length_bytes: int,
     presentation_timestamp_us: int = 0,
+    include_legacy_microvideo_tags: bool = True,
 ) -> bytes:
     """
     Build a complete Google Motion Photo XMP packet.
@@ -99,13 +129,23 @@ def build_motion_photo_xmp(
     Args:
         video_length_bytes: Exact size, in bytes, of the MP4 payload that
             will be appended after the JPEG's EOI marker. This is written
-            verbatim into ``Item:Length`` and MUST match the actual
-            appended data size or Google Photos / gallery apps may refuse
-            to recognize the file as a Motion Photo.
+            verbatim into ``Item:Length`` (and, if
+            ``include_legacy_microvideo_tags``, also into
+            ``MicroVideoOffset``) and MUST match the actual appended data
+            size or gallery apps may refuse to recognize the file as a
+            Motion Photo.
         presentation_timestamp_us: Value for
-            ``GCamera:MotionPhotoPresentationTimestampUs``, in microseconds.
+            ``GCamera:MotionPhotoPresentationTimestampUs`` (and, if
+            ``include_legacy_microvideo_tags``, also
+            ``MicroVideoPresentationTimestampUs``), in microseconds.
             ``0`` (the default) indicates the still cover frame itself
             should be used as the presentation frame.
+        include_legacy_microvideo_tags: If True (default), also write
+            Google's older ``GCamera:MicroVideo``/``MicroVideoVersion``/
+            ``MicroVideoOffset``/``MicroVideoPresentationTimestampUs``
+            attributes alongside the current ``MotionPhoto`` ones -- see
+            the module docstring for why (a compatibility hypothesis for
+            WhatsApp's Motion Photo detection, not a byte-confirmed fix).
 
     Returns:
         The full XMP packet, starting directly with ``<x:xmpmeta`` (no
@@ -118,9 +158,17 @@ def build_motion_photo_xmp(
     if video_length_bytes <= 0:
         raise ValueError("video_length_bytes must be a positive integer")
 
+    legacy_block = ""
+    if include_legacy_microvideo_tags:
+        legacy_block = _LEGACY_MICROVIDEO_BLOCK.format(
+            video_length=int(video_length_bytes),
+            timestamp_us=int(presentation_timestamp_us),
+        )
+
     text = _XMP_TEMPLATE.format(
         video_length=int(video_length_bytes),
         timestamp_us=int(presentation_timestamp_us),
+        legacy_block=legacy_block,
     )
     return text.encode("utf-8")
 
@@ -174,6 +222,29 @@ def has_motion_photo_flag(xmp_bytes: bytes) -> bool:
     descriptions = root.findall(f".//{{{NS_RDF}}}Description")
     for description in descriptions:
         if description.get(f"{{{NS_GCAMERA}}}MotionPhoto") == "1":
+            return True
+    return False
+
+
+def has_legacy_microvideo_tags(xmp_bytes: bytes) -> bool:
+    """
+    Check whether an XMP packet also declares the legacy
+    ``GCamera:MicroVideo="1"`` attribute (Google's older Motion Photo
+    format, alongside the current ``MotionPhoto`` one).
+
+    Args:
+        xmp_bytes: Raw XMP packet bytes.
+
+    Returns:
+        True if the legacy MicroVideo flag is present and set to ``"1"``.
+    """
+    root = _parse_xmpmeta(xmp_bytes)
+    if root is None:
+        return False
+
+    descriptions = root.findall(f".//{{{NS_RDF}}}Description")
+    for description in descriptions:
+        if description.get(f"{{{NS_GCAMERA}}}MicroVideo") == "1":
             return True
     return False
 

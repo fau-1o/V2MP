@@ -343,6 +343,9 @@ function buildIccProfileSegment(iccBytes = null) {
 
 // ============================================================================
 // xmp.js -- literal template, byte-identical to v2mp/xmp.py's _XMP_TEMPLATE
+// (see that module's docstring for the full rationale, including why the
+// legacy MicroVideo attributes below are an unconfirmed WhatsApp-
+// compatibility hypothesis rather than a byte-verified fix)
 // ============================================================================
 
 const XMP_TEMPLATE_PARTS = [
@@ -354,7 +357,7 @@ const XMP_TEMPLATE_PARTS = [
   '        xmlns:Item="http://ns.google.com/photos/1.0/container/item/"\n',
   '      GCamera:MotionPhoto="1"\n',
   '      GCamera:MotionPhotoVersion="1"\n',
-  '      GCamera:MotionPhotoPresentationTimestampUs="{timestamp_us}">\n',
+  '      GCamera:MotionPhotoPresentationTimestampUs="{timestamp_us}"{legacy_block}>\n',
   "      <Container:Directory>\n",
   "        <rdf:Seq>\n",
   '          <rdf:li rdf:parseType="Resource">\n',
@@ -376,11 +379,33 @@ const XMP_TEMPLATE_PARTS = [
   "</x:xmpmeta>",
 ].join("");
 
-function buildMotionPhotoXmp(videoLengthBytes, presentationTimestampUs = 0) {
+/** Extra rdf:Description attributes for Google's legacy MicroVideo format. */
+const LEGACY_MICROVIDEO_BLOCK_PARTS = [
+  '\n      GCamera:MicroVideo="1"',
+  '\n      GCamera:MicroVideoVersion="1"',
+  '\n      GCamera:MicroVideoOffset="{video_length}"',
+  '\n      GCamera:MicroVideoPresentationTimestampUs="{timestamp_us}"',
+].join("");
+
+function buildMotionPhotoXmp(videoLengthBytes, presentationTimestampUs = 0, includeLegacyMicroVideoTags = true) {
   if (videoLengthBytes <= 0) throw new Error("videoLengthBytes must be a positive integer");
-  const text = XMP_TEMPLATE_PARTS
-    .replace("{timestamp_us}", String(Math.trunc(presentationTimestampUs)))
-    .replace("{video_length}", String(Math.trunc(videoLengthBytes)));
+  const videoLengthStr = String(Math.trunc(videoLengthBytes));
+  const timestampStr = String(Math.trunc(presentationTimestampUs));
+
+  const legacyBlock = includeLegacyMicroVideoTags
+    ? LEGACY_MICROVIDEO_BLOCK_PARTS.replaceAll("{video_length}", videoLengthStr).replaceAll(
+        "{timestamp_us}",
+        timestampStr
+      )
+    : "";
+
+  // .replaceAll (not .replace) matters here: "{timestamp_us}" appears
+  // twice once the legacy block is included (once for MotionPhoto*, once
+  // for MicroVideo*) -- a plain .replace() would silently leave the
+  // second occurrence as the literal placeholder text.
+  const text = XMP_TEMPLATE_PARTS.replaceAll("{legacy_block}", legacyBlock)
+    .replaceAll("{video_length}", videoLengthStr)
+    .replaceAll("{timestamp_us}", timestampStr);
   return strToBytes(text);
 }
 
@@ -967,7 +992,7 @@ async function _runConvert(file, options, onStatus) {
   onStatus("Building metadata…");
   const headerSegments = [buildExifSegment({ imageWidth: cover.width, imageHeight: cover.height })];
   if (options.enableXiaomi) headerSegments.push(buildXiaomiSegment());
-  const xmpPacket = buildMotionPhotoXmp(videoBytes.length);
+  const xmpPacket = buildMotionPhotoXmp(videoBytes.length, 0, options.legacyMicrovideoTags !== false);
   headerSegments.push(buildXmpSegmentRaw(xmpPacket));
 
   const postApp0Segments = options.embedIcc ? buildIccProfileSegment() : [];
@@ -1474,6 +1499,7 @@ window.addEventListener("unhandledrejection", (event) => {
       stripAudio: !document.getElementById("keepAudio").checked,
       enableXiaomi: document.getElementById("enableXiaomi").checked,
       embedIcc: document.getElementById("embedIcc").checked,
+      legacyMicrovideoTags: document.getElementById("legacyMicrovideoTags").checked,
       trimStart,
       trimEnd,
     };

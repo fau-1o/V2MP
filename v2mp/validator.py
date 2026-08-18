@@ -290,4 +290,18 @@ def format_inspection_report(path: Path) -> str:
     report = validate_motion_photo_file(path)
     lines.append(report.summary())
 
+    # Informational only -- deliberately NOT part of ValidationReport's
+    # pass/fail checks, since this tag pair is optional (see
+    # ConversionConfig.legacy_microvideo_tags) and its absence does not
+    # make an otherwise-correct Motion Photo invalid.
+    xmp_bytes = extract_xmp_bytes(data[: markers[-1].offset + markers[-1].length]) if markers else None
+    if xmp_bytes is not None:
+        from .xmp import has_legacy_microvideo_tags
+
+        lines.append("")
+        lines.append(
+            f"Legacy GCamera:MicroVideo tags present: {has_legacy_microvideo_tags(xmp_bytes)} "
+            "(optional, WhatsApp-compatibility experiment)"
+        )
+
     return "\n".join(lines)

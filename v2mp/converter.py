@@ -204,6 +204,7 @@ def convert_video_to_motion_photo(
         xmp_packet = build_motion_photo_xmp(
             video_length_bytes=video_size,
             presentation_timestamp_us=cfg.motion_photo_presentation_timestamp_us,
+            include_legacy_microvideo_tags=cfg.legacy_microvideo_tags,
         )
         header_segments.append(build_xmp_segment(xmp_packet))
 

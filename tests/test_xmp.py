@@ -8,6 +8,7 @@ from v2mp.config import NS_CONTAINER, NS_CONTAINER_ITEM, NS_GCAMERA
 from v2mp.xmp import (
     build_motion_photo_xmp,
     has_container_item_element,
+    has_legacy_microvideo_tags,
     has_motion_photo_flag,
     parse_video_length_from_xmp,
     required_namespaces_present,
@@ -123,8 +124,42 @@ def test_xmp_matches_confirmed_real_byte_length() -> None:
     the value in the real sample -- combined with the 30-byte Adobe
     identifier and 2-byte length field, this reproduces the real
     segment's confirmed total size of 1084 bytes).
+
+    Uses include_legacy_microvideo_tags=False since the legacy MicroVideo
+    attributes (on by default) are an addition beyond what was confirmed
+    against the real sample -- see test_legacy_microvideo_tags_* below.
     """
-    xmp = build_motion_photo_xmp(video_length_bytes=20612938)
+    xmp = build_motion_photo_xmp(video_length_bytes=20612938, include_legacy_microvideo_tags=False)
     assert len(xmp) == 1050
     assert xmp.startswith(b'<x:xmpmeta xmlns:x="adobe:ns:meta/"')
     assert xmp.endswith(b"</x:xmpmeta>")
+
+
+def test_legacy_microvideo_tags_on_by_default() -> None:
+    xmp = build_motion_photo_xmp(video_length_bytes=1234567)
+    assert has_legacy_microvideo_tags(xmp) is True
+    assert b'GCamera:MicroVideo="1"' in xmp
+    assert b'GCamera:MicroVideoVersion="1"' in xmp
+    assert b'GCamera:MicroVideoOffset="1234567"' in xmp
+    assert b'GCamera:MicroVideoPresentationTimestampUs="0"' in xmp
+
+
+def test_legacy_microvideo_tags_can_be_disabled() -> None:
+    xmp = build_motion_photo_xmp(video_length_bytes=1234567, include_legacy_microvideo_tags=False)
+    assert has_legacy_microvideo_tags(xmp) is False
+    assert b"MicroVideo" not in xmp
+    # The current-format tags must still be present regardless.
+    assert has_motion_photo_flag(xmp) is True
+
+
+def test_legacy_microvideo_offset_matches_item_length() -> None:
+    xmp = build_motion_photo_xmp(video_length_bytes=999)
+    assert parse_video_length_from_xmp(xmp) == 999
+    assert b'GCamera:MicroVideoOffset="999"' in xmp
+
+
+def test_xmp_still_well_formed_with_legacy_tags() -> None:
+    """Adding the legacy attribute block must not break XML well-formedness."""
+    xmp = build_motion_photo_xmp(video_length_bytes=555)
+    assert has_container_item_element(xmp) is True
+    assert required_namespaces_present(xmp) is True

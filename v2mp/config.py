@@ -115,6 +115,14 @@ class ConversionConfig:
             ffmpeg-extracted video frames carry no color profile at all;
             this closes that structural gap. Controlled by
             ``--disable-icc``.
+        legacy_microvideo_tags: If True (default), also write Google's
+            older ``GCamera:MicroVideo``/``MicroVideoOffset`` XMP
+            attributes alongside the current ``MotionPhoto`` ones -- a
+            compatibility hypothesis for apps whose Motion Photo
+            detection may still check the legacy format (see
+            :mod:`v2mp.xmp` module docstring). Harmless to readers that
+            only look for the current format. Controlled by
+            ``--disable-legacy-tags``.
         keep_cover: If True, keep the intermediate extracted cover JPEG
             on disk next to the output, instead of deleting it after use.
         recursive: If True, recurse into subdirectories when the input
@@ -161,6 +169,7 @@ class ConversionConfig:
     verbose: bool = False
     enable_xiaomi: bool = True
     embed_icc_profile: bool = True
+    legacy_microvideo_tags: bool = True
     keep_cover: bool = False
     recursive: bool = False
     batch: bool = False

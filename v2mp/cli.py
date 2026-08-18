@@ -164,6 +164,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Do not embed a generated sRGB ICC profile (APP2) in the output.",
     )
     metadata_group.add_argument(
+        "--disable-legacy-tags",
+        action="store_true",
+        help=(
+            "Do not write the legacy GCamera:MicroVideo XMP attributes alongside the "
+            "current MotionPhoto ones (an experimental WhatsApp-compatibility addition)."
+        ),
+    )
+    metadata_group.add_argument(
         "--keep-cover",
         action="store_true",
         help="Keep the intermediate extracted cover JPEG on disk after conversion.",
@@ -211,6 +219,7 @@ def _config_from_args(args: argparse.Namespace) -> ConversionConfig:
         verbose=args.verbose,
         enable_xiaomi=not args.disable_xiaomi,
         embed_icc_profile=not args.disable_icc,
+        legacy_microvideo_tags=not args.disable_legacy_tags,
         keep_cover=args.keep_cover,
         recursive=args.recursive,
         batch=args.batch,
