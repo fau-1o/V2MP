@@ -20,6 +20,17 @@ const NS_GCAMERA = "http://ns.google.com/photos/1.0/camera/";
 const NS_CONTAINER = "http://ns.google.com/photos/1.0/container/";
 const NS_CONTAINER_ITEM = "http://ns.google.com/photos/1.0/container/item/";
 
+// A 24-byte marker block confirmed present between JPEG EOI and the
+// actual MP4 'ftyp' box in a genuine WhatsApp-relayed iPhone Live Photo
+// (mirrors v2mp/jpeg.py:WHATSAPP_MOTION_MARKER -- see its docstring for
+// exactly what was confirmed and how). When present, the XMP's
+// Item:Length for the MotionPhoto item describes the MP4 itself
+// (measured AFTER this marker), not the total trailing byte count.
+const WHATSAPP_MOTION_MARKER = concatBytes([
+  new Uint8Array([0x00, 0x00, 0x30, 0x0a, 0x10, 0x00, 0x00, 0x00]),
+  strToBytes("MotionPhoto_Data"),
+]);
+
 // Base64 of the exact sRGB ICC profile embedded by the v2mp CLI (generated
 // once via Pillow/LittleCMS, with the CMM-type fingerprint zeroed out to
 // match a genuine Xiaomi sample's "no CMM declared" header -- see
@@ -146,19 +157,39 @@ function insertAfterApp0(body, newSegments) {
   return concatBytes([body.slice(0, insertionPoint), concatBytes(newSegments), body.slice(insertionPoint)]);
 }
 
-function assembleMotionPhoto(coverJpegBytes, videoBytes, headerSegments, postApp0Segments, ensureApp0Segment) {
+function assembleMotionPhoto(
+  coverJpegBytes,
+  videoBytes,
+  headerSegments,
+  postApp0Segments,
+  ensureApp0Segment,
+  whatsappMarker
+) {
   let body = stripSoi(coverJpegBytes);
   if (ensureApp0Segment) body = ensureApp0Present(body, ensureApp0Segment);
   if (postApp0Segments && postApp0Segments.length) body = insertAfterApp0(body, postApp0Segments);
   const header = concatBytes(headerSegments);
-  return concatBytes([JPEG_SOI, header, body, videoBytes]);
+  const marker = whatsappMarker || new Uint8Array(0);
+  return concatBytes([JPEG_SOI, header, body, marker, videoBytes]);
 }
 
-function splitMotionPhoto(data) {
+function bytesStartsWith(data, prefix) {
+  if (data.length < prefix.length) return false;
+  for (let i = 0; i < prefix.length; i++) {
+    if (data[i] !== prefix[i]) return false;
+  }
+  return true;
+}
+
+function splitMotionPhoto(data, stripWhatsappMarker = true) {
   validateSoi(data);
   const eoiIndex = findEoiIndex(data);
   const jpegEnd = eoiIndex + 2;
-  return [data.slice(0, jpegEnd), data.slice(jpegEnd)];
+  let trailing = data.slice(jpegEnd);
+  if (stripWhatsappMarker && bytesStartsWith(trailing, WHATSAPP_MOTION_MARKER)) {
+    trailing = trailing.slice(WHATSAPP_MOTION_MARKER.length);
+  }
+  return [data.slice(0, jpegEnd), trailing];
 }
 
 const MARKER_NAMES = {
@@ -458,8 +489,17 @@ function xmpHasContainerItemElement(xmpBytes) {
 
 function xmpVideoLength(xmpBytes) {
   const text = bytesToLatin1String(xmpBytes);
-  const match = text.match(/Item:Length="(\d+)"/);
-  return match ? parseInt(match[1], 10) : null;
+  // BUG FIX: a naive /Item:Length="(\d+)"/ match anywhere in the document
+  // grabs the FIRST occurrence -- which, in files that also set
+  // Item:Length on the Primary item (confirmed present in a genuine
+  // WhatsApp-relayed iPhone Live Photo sample), is the wrong one. Match
+  // the whole <Container:Item .../> element carrying
+  // Item:Semantic="MotionPhoto" first, then extract Item:Length only
+  // from within that isolated element (attribute order-independent).
+  const itemMatch = text.match(/<Container:Item\b[^>]*Item:Semantic="MotionPhoto"[^>]*\/>/);
+  if (!itemMatch) return null;
+  const lengthMatch = itemMatch[0].match(/Item:Length="(\d+)"/);
+  return lengthMatch ? parseInt(lengthMatch[1], 10) : null;
 }
 
 function bytesToLatin1String(bytes) {
@@ -495,9 +535,11 @@ function validateMotionPhoto(data) {
 
   const jpegEnd = eoiIndex + 2;
   const jpegBytes = data.slice(0, jpegEnd);
-  const mp4Bytes = data.slice(jpegEnd);
+  const trailingRaw = data.slice(jpegEnd);
+  const markerPresent = bytesStartsWith(trailingRaw, WHATSAPP_MOTION_MARKER);
+  const mp4Bytes = markerPresent ? trailingRaw.slice(WHATSAPP_MOTION_MARKER.length) : trailingRaw;
 
-  add("output_size_matches_components", jpegBytes.length + mp4Bytes.length === data.length);
+  add("output_size_matches_components", jpegBytes.length + trailingRaw.length === data.length);
 
   const mp4Present = mp4Bytes.length > 0;
   add("mp4_payload_present", mp4Present, mp4Present ? "" : "No trailing MP4 data found");
@@ -999,7 +1041,14 @@ async function _runConvert(file, options, onStatus) {
   const jfifSegment = buildJfifSegment();
 
   onStatus("Assembling motion photo…");
-  const assembled = assembleMotionPhoto(cover.bytes, videoBytes, headerSegments, postApp0Segments, jfifSegment);
+  const assembled = assembleMotionPhoto(
+    cover.bytes,
+    videoBytes,
+    headerSegments,
+    postApp0Segments,
+    jfifSegment,
+    options.whatsappMarker !== false ? WHATSAPP_MOTION_MARKER : null
+  );
 
   const validation = validateMotionPhoto(assembled);
   if (!validation.isValid) {
@@ -1500,6 +1549,7 @@ window.addEventListener("unhandledrejection", (event) => {
       enableXiaomi: document.getElementById("enableXiaomi").checked,
       embedIcc: document.getElementById("embedIcc").checked,
       legacyMicrovideoTags: document.getElementById("legacyMicrovideoTags").checked,
+      whatsappMarker: document.getElementById("whatsappMarker").checked,
       trimStart,
       trimEnd,
     };

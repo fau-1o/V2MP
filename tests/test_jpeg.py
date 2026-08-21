@@ -110,3 +110,62 @@ def test_iter_markers_rejects_invalid_jpeg() -> None:
 
     with pytest.raises(JpegFormatError):
         iter_markers(b"not a jpeg")
+
+
+def test_whatsapp_marker_matches_confirmed_bytes() -> None:
+    """
+    Regression test: locks in the exact 24-byte marker confirmed via a
+    full hex dump of a genuine WhatsApp-relayed iPhone Live Photo sample
+    (found between the JPEG's EOI and the actual MP4 'ftyp' box).
+    """
+    from v2mp.jpeg import WHATSAPP_MOTION_MARKER
+
+    assert len(WHATSAPP_MOTION_MARKER) == 24
+    assert WHATSAPP_MOTION_MARKER == bytes.fromhex("0000300a10000000") + b"MotionPhoto_Data"
+    assert WHATSAPP_MOTION_MARKER.endswith(b"MotionPhoto_Data")
+
+
+def test_assemble_motion_photo_with_whatsapp_marker(
+    minimal_jpeg_bytes: bytes, minimal_mp4_bytes: bytes
+) -> None:
+    from v2mp.jpeg import WHATSAPP_MOTION_MARKER, assemble_motion_photo, split_motion_photo
+
+    combined = assemble_motion_photo(
+        minimal_jpeg_bytes, minimal_mp4_bytes, [], whatsapp_marker=WHATSAPP_MOTION_MARKER
+    )
+
+    # The marker must sit immediately after EOI, before the video bytes.
+    jpeg_part, _ = split_motion_photo(combined, strip_whatsapp_marker=False)
+    trailing_raw = combined[len(jpeg_part) :]
+    assert trailing_raw.startswith(WHATSAPP_MOTION_MARKER)
+    assert trailing_raw[len(WHATSAPP_MOTION_MARKER) :] == minimal_mp4_bytes
+
+
+def test_split_motion_photo_strips_whatsapp_marker_by_default(
+    minimal_jpeg_bytes: bytes, minimal_mp4_bytes: bytes
+) -> None:
+    from v2mp.jpeg import WHATSAPP_MOTION_MARKER, assemble_motion_photo, split_motion_photo
+
+    combined = assemble_motion_photo(
+        minimal_jpeg_bytes, minimal_mp4_bytes, [], whatsapp_marker=WHATSAPP_MOTION_MARKER
+    )
+
+    # Default behavior: marker stripped, clean MP4 returned -- extraction
+    # always yields exactly what was originally embedded.
+    _, mp4_bytes = split_motion_photo(combined)
+    assert mp4_bytes == minimal_mp4_bytes
+
+    # Opt-out: marker kept in the returned "video" bytes.
+    _, mp4_bytes_raw = split_motion_photo(combined, strip_whatsapp_marker=False)
+    assert mp4_bytes_raw == WHATSAPP_MOTION_MARKER + minimal_mp4_bytes
+
+
+def test_split_motion_photo_without_marker_unaffected(
+    minimal_jpeg_bytes: bytes, minimal_mp4_bytes: bytes
+) -> None:
+    """Files with no marker (the pre-existing default) must be unaffected by this feature."""
+    from v2mp.jpeg import assemble_motion_photo, split_motion_photo
+
+    combined = assemble_motion_photo(minimal_jpeg_bytes, minimal_mp4_bytes, [])
+    _, mp4_bytes = split_motion_photo(combined)
+    assert mp4_bytes == minimal_mp4_bytes

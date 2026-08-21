@@ -191,6 +191,8 @@ def validate_motion_photo_file(path: Path) -> ValidationReport:
     Returns:
         A populated :class:`ValidationReport`.
     """
+    from .jpeg import WHATSAPP_MOTION_MARKER
+
     report = ValidationReport(path=path)
     data = path.read_bytes()
 
@@ -204,9 +206,15 @@ def validate_motion_photo_file(path: Path) -> ValidationReport:
     if not passed:
         return report
 
-    jpeg_bytes, mp4_bytes = split_motion_photo(data)
+    # Unstripped trailing data first, so the total-size check always holds
+    # regardless of whether a WhatsApp marker is present; mp4_bytes (with
+    # any marker removed) is what every other check should reason about,
+    # since that's the actual playable video content.
+    jpeg_bytes, trailing_raw = split_motion_photo(data, strip_whatsapp_marker=False)
+    marker_present = trailing_raw.startswith(WHATSAPP_MOTION_MARKER)
+    mp4_bytes = trailing_raw[len(WHATSAPP_MOTION_MARKER) :] if marker_present else trailing_raw
 
-    passed, msg = validate_output_size(jpeg_bytes, mp4_bytes, len(data))
+    passed, msg = validate_output_size(jpeg_bytes, trailing_raw, len(data))
     report.add("output_size_matches_components", passed, msg)
 
     mp4_present = len(mp4_bytes) > 0
@@ -259,7 +267,7 @@ def format_inspection_report(path: Path) -> str:
         offset, length), any trailing data after EOI (typically an
         appended video), and the full validation report.
     """
-    from .jpeg import JpegFormatError, iter_markers, split_motion_photo
+    from .jpeg import WHATSAPP_MOTION_MARKER, JpegFormatError, iter_markers, split_motion_photo
 
     data = path.read_bytes()
     lines = [f"Inspecting {path} ({human_size(len(data))})", "", "Marker segments:"]
@@ -274,12 +282,17 @@ def format_inspection_report(path: Path) -> str:
         lines.append(f"  {m.marker:<6} offset={m.offset:<10} length={m.length}")
 
     try:
-        _, trailing = split_motion_photo(data)
-        if trailing:
-            preview = trailing[:12].hex(" ")
+        _, trailing_raw = split_motion_photo(data, strip_whatsapp_marker=False)
+        if trailing_raw:
+            preview = trailing_raw[:12].hex(" ")
             lines.append("")
-            lines.append(f"Trailing data after EOI: {human_size(len(trailing))}")
+            lines.append(f"Trailing data after EOI: {human_size(len(trailing_raw))}")
             lines.append(f"  first bytes: {preview}")
+            if trailing_raw.startswith(WHATSAPP_MOTION_MARKER):
+                lines.append(
+                    f"  starts with the WhatsApp marker block ({len(WHATSAPP_MOTION_MARKER)} "
+                    "bytes) -- actual video begins right after it"
+                )
         else:
             lines.append("")
             lines.append("Trailing data after EOI: none")
@@ -291,9 +304,9 @@ def format_inspection_report(path: Path) -> str:
     lines.append(report.summary())
 
     # Informational only -- deliberately NOT part of ValidationReport's
-    # pass/fail checks, since this tag pair is optional (see
-    # ConversionConfig.legacy_microvideo_tags) and its absence does not
-    # make an otherwise-correct Motion Photo invalid.
+    # pass/fail checks, since these are all optional (see
+    # ConversionConfig.legacy_microvideo_tags / .whatsapp_marker) and their
+    # absence does not make an otherwise-correct Motion Photo invalid.
     xmp_bytes = extract_xmp_bytes(data[: markers[-1].offset + markers[-1].length]) if markers else None
     if xmp_bytes is not None:
         from .xmp import has_legacy_microvideo_tags

@@ -172,6 +172,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     metadata_group.add_argument(
+        "--disable-whatsapp-marker",
+        action="store_true",
+        help=(
+            "Do not insert the 24-byte marker block before the embedded video "
+            "(confirmed present in a genuine WhatsApp-relayed iPhone Live Photo)."
+        ),
+    )
+    metadata_group.add_argument(
         "--keep-cover",
         action="store_true",
         help="Keep the intermediate extracted cover JPEG on disk after conversion.",
@@ -220,6 +228,7 @@ def _config_from_args(args: argparse.Namespace) -> ConversionConfig:
         enable_xiaomi=not args.disable_xiaomi,
         embed_icc_profile=not args.disable_icc,
         legacy_microvideo_tags=not args.disable_legacy_tags,
+        whatsapp_marker=not args.disable_whatsapp_marker,
         keep_cover=args.keep_cover,
         recursive=args.recursive,
         batch=args.batch,

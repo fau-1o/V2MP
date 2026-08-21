@@ -123,6 +123,17 @@ class ConversionConfig:
             :mod:`v2mp.xmp` module docstring). Harmless to readers that
             only look for the current format. Controlled by
             ``--disable-legacy-tags``.
+        whatsapp_marker: If True (default), insert a 24-byte marker
+            block between the JPEG's EOI and the embedded video, matching
+            a structure confirmed present in a genuine WhatsApp-relayed
+            iPhone Live Photo (see :data:`v2mp.jpeg.WHATSAPP_MOTION_MARKER`
+            and its docstring for exactly what was confirmed and how).
+            The XMP's ``Item:Length`` for the MotionPhoto item is
+            unaffected (it always describes the video itself); readers
+            that locate the video via "file size minus Item:Length"
+            (the standard, robust approach) are unaffected by this
+            marker's presence, since it sits before that computed offset.
+            Controlled by ``--disable-whatsapp-marker``.
         keep_cover: If True, keep the intermediate extracted cover JPEG
             on disk next to the output, instead of deleting it after use.
         recursive: If True, recurse into subdirectories when the input
@@ -170,6 +181,7 @@ class ConversionConfig:
     enable_xiaomi: bool = True
     embed_icc_profile: bool = True
     legacy_microvideo_tags: bool = True
+    whatsapp_marker: bool = True
     keep_cover: bool = False
     recursive: bool = False
     batch: bool = False

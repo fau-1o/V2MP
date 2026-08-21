@@ -59,3 +59,53 @@ def test_validator_fails_for_jpeg_without_video(tmp_path: Path, minimal_jpeg_byt
     report = validate_motion_photo_file(path)
     assert report.checks["mp4_payload_present"] is False
     assert not report.is_valid
+
+
+def test_validator_passes_with_whatsapp_marker(
+    tmp_path: Path, minimal_jpeg_bytes: bytes, minimal_mp4_bytes: bytes
+) -> None:
+    """
+    Regression test: a file with the WhatsApp marker inserted (XMP
+    Item:Length describing the video only, marker sitting between EOI
+    and the video) must still validate cleanly -- mp4_starts_with_ftyp
+    and video_length_field_matches must both look past the marker.
+    """
+    from v2mp.jpeg import WHATSAPP_MOTION_MARKER
+
+    xmp_packet = build_motion_photo_xmp(video_length_bytes=len(minimal_mp4_bytes))
+    xmp_segment = build_xmp_segment(xmp_packet)
+
+    combined = assemble_motion_photo(
+        minimal_jpeg_bytes,
+        minimal_mp4_bytes,
+        [xmp_segment],
+        whatsapp_marker=WHATSAPP_MOTION_MARKER,
+    )
+    path = tmp_path / "with_marker.jpg"
+    path.write_bytes(combined)
+
+    report = validate_motion_photo_file(path)
+    assert report.is_valid, report.summary()
+    assert report.checks["mp4_starts_with_ftyp"] is True
+    assert report.checks["video_length_field_matches"] is True
+
+
+def test_validator_output_size_check_accounts_for_marker(
+    tmp_path: Path, minimal_jpeg_bytes: bytes, minimal_mp4_bytes: bytes
+) -> None:
+    """The total-size check must not be fooled by the marker's extra bytes."""
+    from v2mp.jpeg import WHATSAPP_MOTION_MARKER
+
+    xmp_packet = build_motion_photo_xmp(video_length_bytes=len(minimal_mp4_bytes))
+    xmp_segment = build_xmp_segment(xmp_packet)
+    combined = assemble_motion_photo(
+        minimal_jpeg_bytes,
+        minimal_mp4_bytes,
+        [xmp_segment],
+        whatsapp_marker=WHATSAPP_MOTION_MARKER,
+    )
+    path = tmp_path / "with_marker2.jpg"
+    path.write_bytes(combined)
+
+    report = validate_motion_photo_file(path)
+    assert report.checks["output_size_matches_components"] is True

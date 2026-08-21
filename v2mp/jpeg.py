@@ -266,12 +266,36 @@ def insert_after_app0(body: bytes, new_segments: list[bytes]) -> bytes:
     return body[:insertion_point] + to_insert + body[insertion_point:]
 
 
+#: A 24-byte marker block confirmed present between JPEG EOI and the
+#: actual MP4 ``ftyp`` box in a genuine WhatsApp-relayed iPhone Live
+#: Photo, via full hex-dump analysis: 8 bytes of (as yet not fully
+#: understood, but consistent across the one sample analyzed) header,
+#: followed by a 4-byte little-endian length (16) and the literal ASCII
+#: string ``"MotionPhoto_Data"`` (16 bytes). When this marker is present,
+#: the XMP's ``Item:Length`` for the MotionPhoto item describes the MP4
+#: itself (measured AFTER this marker), not the total trailing byte
+#: count -- confirmed by the real sample's numbers matching exactly:
+#: trailing bytes (610578) - marker length (24) = declared Item:Length
+#: (610554).
+#:
+#: Unlike the Xiaomi-format fixes (independently confirmed via two
+#: samples) or the legacy MicroVideo tags (a pure hypothesis, no sample
+#: at all), this is confirmed via ONE real sample's exact, non-coincidental
+#: byte arithmetic -- strong evidence, but not yet cross-checked against a
+#: second file, so the fixed 8-byte header in particular (its meaning is
+#: still unknown) is assumed constant rather than derived.
+WHATSAPP_MOTION_MARKER: bytes = (
+    b"\x00\x00\x30\x0a\x10\x00\x00\x00" + b"MotionPhoto_Data"
+)
+
+
 def assemble_motion_photo(
     cover_jpeg_bytes: bytes,
     video_bytes: bytes,
     header_segments: list[bytes],
     post_app0_segments: list[bytes] | None = None,
     ensure_app0_segment: bytes | None = None,
+    whatsapp_marker: bytes | None = None,
 ) -> bytes:
     """
     Assemble the final single-file Motion Photo JPEG.
@@ -288,8 +312,9 @@ def assemble_motion_photo(
        carries its color profile in.
     5. The remainder of the cover JPEG's own segments and scan data,
        verbatim (DQT, SOF, DHT, SOS, scan data), through EOI.
-    6. The raw MP4 bytes, appended immediately after EOI with no
-       separator, no container, and no modification.
+    6. ``whatsapp_marker``, if provided (see :data:`WHATSAPP_MOTION_MARKER`).
+    7. The raw MP4 bytes, appended with no other separator, no container,
+       and no modification.
 
     Args:
         cover_jpeg_bytes: The still-frame cover JPEG produced by ffmpeg.
@@ -304,6 +329,13 @@ def assemble_motion_photo(
             if the cover JPEG does not already have one of its own (see
             :func:`v2mp.metadata.build_jfif_segment`). Has no
             effect if the cover already starts with an APP0 segment.
+        whatsapp_marker: Optional marker bytes to insert between the
+            JPEG's EOI and the video bytes (see
+            :data:`WHATSAPP_MOTION_MARKER`). When provided, the XMP's
+            ``Item:Length`` for the MotionPhoto item must be set to
+            ``len(video_bytes)`` (NOT including this marker) by the
+            caller -- this function only concatenates bytes, it does not
+            adjust any already-built XMP segment.
 
     Returns:
         The complete Motion Photo file bytes.
@@ -317,19 +349,28 @@ def assemble_motion_photo(
     if post_app0_segments:
         body = insert_after_app0(body, post_app0_segments)
     header = b"".join(header_segments)
-    return JPEG_SOI + header + body + video_bytes
+    marker = whatsapp_marker if whatsapp_marker is not None else b""
+    return JPEG_SOI + header + body + marker + video_bytes
 
 
-def split_motion_photo(data: bytes) -> tuple[bytes, bytes]:
+def split_motion_photo(data: bytes, strip_whatsapp_marker: bool = True) -> tuple[bytes, bytes]:
     """
     Split a Motion Photo file back into its JPEG and MP4 components.
 
     Args:
         data: Full Motion Photo file bytes.
+        strip_whatsapp_marker: If True (default), and the trailing data
+            begins with :data:`WHATSAPP_MOTION_MARKER`, that marker is
+            excluded from the returned ``mp4_bytes`` -- so extraction
+            always yields the clean, playable MP4 itself, matching what
+            was originally embedded, regardless of whether this tool (or
+            a genuine WhatsApp file) wrote the marker.
 
     Returns:
         A ``(jpeg_bytes, mp4_bytes)`` tuple. ``jpeg_bytes`` runs from SOI
-        through EOI inclusive; ``mp4_bytes`` is everything after that.
+        through EOI inclusive; ``mp4_bytes`` is everything after that
+        (minus the WhatsApp marker, if present and
+        ``strip_whatsapp_marker`` is True).
 
     Raises:
         JpegFormatError: If no valid JPEG header/EOI is found.
@@ -337,7 +378,12 @@ def split_motion_photo(data: bytes) -> tuple[bytes, bytes]:
     validate_soi(data)
     eoi_index = find_eoi_index(data)
     jpeg_end = eoi_index + len(JPEG_EOI)
-    return data[:jpeg_end], data[jpeg_end:]
+    trailing = data[jpeg_end:]
+    if strip_whatsapp_marker and trailing.startswith(WHATSAPP_MOTION_MARKER):
+        trailing = trailing[len(WHATSAPP_MOTION_MARKER) :]
+    return data[:jpeg_end], trailing
+
+
 
 
 #: Human-readable names for common JPEG markers, used by :func:`iter_markers`.

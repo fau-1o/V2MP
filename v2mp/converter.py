@@ -29,7 +29,13 @@ from pathlib import Path
 
 from . import ffmpeg as ffmpeg_module
 from .config import ConversionConfig
-from .jpeg import assemble_motion_photo, extract_orientation, read_bytes, write_bytes
+from .jpeg import (
+    WHATSAPP_MOTION_MARKER,
+    assemble_motion_photo,
+    extract_orientation,
+    read_bytes,
+    write_bytes,
+)
 from .metadata import (
     build_exif_segment,
     build_icc_profile_segment,
@@ -222,6 +228,7 @@ def convert_video_to_motion_photo(
             header_segments=header_segments,
             post_app0_segments=post_app0_segments,
             ensure_app0_segment=build_jfif_segment(),
+            whatsapp_marker=WHATSAPP_MOTION_MARKER if cfg.whatsapp_marker else None,
         )
 
         write_bytes(resolved_output, output_bytes)
