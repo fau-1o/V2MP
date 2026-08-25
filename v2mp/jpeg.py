@@ -289,6 +289,47 @@ WHATSAPP_MOTION_MARKER: bytes = (
 )
 
 
+def build_jpeg_body(
+    cover_jpeg_bytes: bytes,
+    post_app0_segments: list[bytes] | None = None,
+    ensure_app0_segment: bytes | None = None,
+) -> bytes:
+    """
+    Prepare the cover JPEG's body (everything after SOI, EOI inclusive),
+    with APP0/JFIF and any post-APP0 segments (e.g. ICC) applied.
+
+    Factored out of :func:`assemble_motion_photo` so callers can compute
+    ``len(body)`` -- and therefore the final JPEG's total size -- BEFORE
+    building the XMP segment that goes into ``header_segments``. This
+    matters because the XMP's Primary item ``Item:Length`` must equal the
+    JPEG's total size EXCLUDING the XMP segment itself (confirmed via two
+    independent genuine WhatsApp-relayed Motion Photo samples -- see
+    :mod:`v2mp.xmp` module docstring), which is only computable if the
+    body size is known first.
+
+    Args:
+        cover_jpeg_bytes: The still-frame cover JPEG produced by ffmpeg.
+        post_app0_segments: Optional fully-formed APPn segment byte
+            strings (e.g. an ICC profile) to insert immediately after the
+            cover's own APP0/JFIF segment (or at the very start of the
+            cover's segments if it has none).
+        ensure_app0_segment: Optional fully-formed APP0 segment to insert
+            if the cover JPEG does not already have one of its own.
+
+    Returns:
+        The prepared body bytes.
+
+    Raises:
+        JpegFormatError: If ``cover_jpeg_bytes`` is not a valid JPEG.
+    """
+    body = strip_soi(cover_jpeg_bytes)
+    if ensure_app0_segment is not None:
+        body = ensure_app0_present(body, ensure_app0_segment)
+    if post_app0_segments:
+        body = insert_after_app0(body, post_app0_segments)
+    return body
+
+
 def assemble_motion_photo(
     cover_jpeg_bytes: bytes,
     video_bytes: bytes,
@@ -343,11 +384,7 @@ def assemble_motion_photo(
     Raises:
         JpegFormatError: If ``cover_jpeg_bytes`` is not a valid JPEG.
     """
-    body = strip_soi(cover_jpeg_bytes)
-    if ensure_app0_segment is not None:
-        body = ensure_app0_present(body, ensure_app0_segment)
-    if post_app0_segments:
-        body = insert_after_app0(body, post_app0_segments)
+    body = build_jpeg_body(cover_jpeg_bytes, post_app0_segments, ensure_app0_segment)
     header = b"".join(header_segments)
     marker = whatsapp_marker if whatsapp_marker is not None else b""
     return JPEG_SOI + header + body + marker + video_bytes

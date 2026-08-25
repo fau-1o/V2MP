@@ -145,34 +145,42 @@ decoding a single frame).
 Confirmed (byte-level verified) to be recognized as a Motion Photo by
 Google Photos, Xiaomi Gallery, and TikTok.
 
-**WhatsApp:** a full hex-dump analysis of a genuine WhatsApp-relayed
-iPhone Live Photo revealed the real reason WhatsApp didn't recognize
-this tool's earlier output: WhatsApp inserts a 24-byte marker block (an
-8-byte header followed by the literal ASCII string `"MotionPhoto_Data"`)
-between the JPEG's `EOI` and the actual MP4 `ftyp` box, and the XMP's
-`Item:Length` describes the MP4 itself (measured *after* that marker),
-not the total trailing byte count. This tool now reproduces that marker
-by default. Readers that locate the video the standard, robust way (file
-size minus `Item:Length`, rather than assuming "right after EOI") are
-unaffected by its presence, so this shouldn't change compatibility with
-Google Photos/Xiaomi Gallery/TikTok — but it hasn't been tested against a
-second WhatsApp sample yet to confirm the marker's first 8 bytes are
-always constant (rather than computed per-file), so if you run into
-trouble, try `--disable-whatsapp-marker` (CLI) or the "WhatsApp video
-marker" toggle (web app) and let us know.
+**WhatsApp:** hex-dump analysis of TWO independent genuine
+WhatsApp-relayed Motion Photos (one iPhone-origin, one Xiaomi-origin,
+both sent through and downloaded from WhatsApp) confirmed two things
+this tool now reproduces:
+
+1. WhatsApp inserts a 24-byte marker block (an 8-byte header followed by
+   the literal ASCII string `"MotionPhoto_Data"`) between the JPEG's
+   `EOI` and the actual MP4 `ftyp` box. The XMP's `Item:Length` for the
+   video describes the MP4 itself (measured *after* that marker), not
+   the total trailing byte count.
+2. The XMP's **Primary** (still image) item also carries its own
+   `Item:Length` and `Item:Padding` -- something earlier versions of this
+   tool never wrote at all. Both samples confirm the exact formula:
+   `Item:Length` = the JPEG's total size **excluding its own XMP
+   segment**, and `Item:Padding` = the marker's length (24) from point 1.
+
+Both are on by default. Readers that locate the video the standard,
+robust way (file size minus `Item:Length`, rather than assuming "right
+after EOI") are unaffected by the marker's presence, and extra XMP
+attributes are harmless to readers that don't look for them -- so this
+shouldn't change compatibility with Google Photos/Xiaomi Gallery/TikTok.
+If you run into trouble, try `--disable-whatsapp-marker` (CLI) or the
+"WhatsApp video marker" toggle (web app).
 
 The output also includes Google's *older* Motion Photo attributes
 (`GCamera:MicroVideo`/`MicroVideoOffset`, used by early Pixel phones)
 alongside the current ones, in case some readers still check for those.
-**Unlike the marker above, this one is still just a hypothesis** — there's
-no byte-level evidence it's needed. It's harmless either way and on by
-default; turn it off with `--disable-legacy-tags` (CLI) or the "Legacy
-MicroVideo XMP tags" toggle (web app) if it ever causes problems.
+**Unlike the two findings above, this one is still just a hypothesis** —
+there's no byte-level evidence it's needed. It's harmless either way and
+on by default; turn it off with `--disable-legacy-tags` (CLI) or the
+"Legacy MicroVideo XMP tags" toggle (web app) if it ever causes problems.
 
-If you can get another Motion Photo that WhatsApp recognizes (ideally
-from a different video/photo than before) and inspect it the same way
-(`--inspect`, or compare the raw bytes), that would help confirm whether
-the marker's header bytes are truly constant.
+If WhatsApp still doesn't recognize the output after all this, the most
+useful next step is comparing a Motion Photo WhatsApp *does* recognize
+against this tool's output segment-by-segment (`--inspect` on both, or a
+full hex/text diff) to find whatever's still different.
 
 ## Testing (optional)
 

@@ -28,10 +28,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import ffmpeg as ffmpeg_module
-from .config import ConversionConfig
+from .config import ConversionConfig, JPEG_SOI
 from .jpeg import (
     WHATSAPP_MOTION_MARKER,
     assemble_motion_photo,
+    build_jpeg_body,
     extract_orientation,
     read_bytes,
     write_bytes,
@@ -196,23 +197,13 @@ def convert_video_to_motion_photo(
 
         orientation = extract_orientation(cover_bytes)
         cover_width, cover_height = _read_jpeg_dimensions(cover_bytes)
-        header_segments = [
-            build_exif_segment(
-                orientation=orientation,
-                image_width=cover_width,
-                image_height=cover_height,
-            )
-        ]
-
-        if cfg.enable_xiaomi:
-            header_segments.append(build_xiaomi_segment())
-
-        xmp_packet = build_motion_photo_xmp(
-            video_length_bytes=video_size,
-            presentation_timestamp_us=cfg.motion_photo_presentation_timestamp_us,
-            include_legacy_microvideo_tags=cfg.legacy_microvideo_tags,
+        exif_segment = build_exif_segment(
+            orientation=orientation,
+            image_width=cover_width,
+            image_height=cover_height,
         )
-        header_segments.append(build_xmp_segment(xmp_packet))
+
+        xiaomi_segment = build_xiaomi_segment() if cfg.enable_xiaomi else b""
 
         post_app0_segments: list[bytes] = []
         if cfg.embed_icc_profile:
@@ -221,14 +212,42 @@ def convert_video_to_motion_photo(
             except RuntimeError as exc:
                 logger.warning("Skipping ICC profile embedding: %s", exc)
 
+        jfif_segment = build_jfif_segment()
+
+        # Compute the JPEG's total size EXCLUDING the XMP segment (i.e.
+        # SOI + Exif + Xiaomi APP4 + body-with-JFIF/ICC), since the XMP
+        # itself hasn't been built yet and can't be part of this. This is
+        # exactly the value confirmed (via two independent genuine
+        # WhatsApp-relayed Motion Photo samples) to belong in the XMP's
+        # Primary item Item:Length -- see v2mp.xmp module docstring.
+        body_for_sizing = build_jpeg_body(cover_bytes, post_app0_segments, jfif_segment)
+        primary_length = len(JPEG_SOI) + len(exif_segment) + len(xiaomi_segment) + len(
+            body_for_sizing
+        )
+        whatsapp_marker_bytes = WHATSAPP_MOTION_MARKER if cfg.whatsapp_marker else None
+        primary_padding = len(whatsapp_marker_bytes) if whatsapp_marker_bytes else 0
+
+        xmp_packet = build_motion_photo_xmp(
+            video_length_bytes=video_size,
+            presentation_timestamp_us=cfg.motion_photo_presentation_timestamp_us,
+            include_legacy_microvideo_tags=cfg.legacy_microvideo_tags,
+            primary_length=primary_length,
+            primary_padding=primary_padding,
+        )
+
+        header_segments = [exif_segment]
+        if xiaomi_segment:
+            header_segments.append(xiaomi_segment)
+        header_segments.append(build_xmp_segment(xmp_packet))
+
         logger.debug("Assembling final Motion Photo JPEG")
         output_bytes = assemble_motion_photo(
             cover_jpeg_bytes=cover_bytes,
             video_bytes=video_bytes,
             header_segments=header_segments,
             post_app0_segments=post_app0_segments,
-            ensure_app0_segment=build_jfif_segment(),
-            whatsapp_marker=WHATSAPP_MOTION_MARKER if cfg.whatsapp_marker else None,
+            ensure_app0_segment=jfif_segment,
+            whatsapp_marker=whatsapp_marker_bytes,
         )
 
         write_bytes(resolved_output, output_bytes)

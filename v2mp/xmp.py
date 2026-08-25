@@ -87,7 +87,9 @@ _XMP_TEMPLATE = (
     '          <rdf:li rdf:parseType="Resource">\n'
     "            <Container:Item\n"
     '              Item:Mime="image/jpeg"\n'
-    '              Item:Semantic="Primary"/>\n'
+    '              Item:Semantic="Primary"\n'
+    '              Item:Length="{primary_length}"\n'
+    '              Item:Padding="{primary_padding}"/>\n'
     "          </rdf:li>\n"
     '          <rdf:li rdf:parseType="Resource">\n'
     "            <Container:Item\n"
@@ -118,13 +120,15 @@ def build_motion_photo_xmp(
     video_length_bytes: int,
     presentation_timestamp_us: int = 0,
     include_legacy_microvideo_tags: bool = True,
+    primary_length: int | None = None,
+    primary_padding: int = 0,
 ) -> bytes:
     """
     Build a complete Google Motion Photo XMP packet.
 
     Renders :data:`_XMP_TEMPLATE`, a literal reproduction of a genuine
-    Xiaomi sample's APP1-XMP content, substituting only the two values
-    that legitimately vary per-file.
+    Xiaomi sample's APP1-XMP content, substituting only the values that
+    legitimately vary per-file.
 
     Args:
         video_length_bytes: Exact size, in bytes, of the MP4 payload that
@@ -146,6 +150,21 @@ def build_motion_photo_xmp(
             attributes alongside the current ``MotionPhoto`` ones -- see
             the module docstring for why (a compatibility hypothesis for
             WhatsApp's Motion Photo detection, not a byte-confirmed fix).
+        primary_length: ``Item:Length`` for the Primary (still image)
+            item. Confirmed via TWO independent genuine WhatsApp-relayed
+            Motion Photo samples (one iPhone-origin, one Xiaomi-origin,
+            both sent through and downloaded from WhatsApp) to equal the
+            size the JPEG would be WITHOUT its own XMP APP1 segment (i.e.
+            SOI + every other segment + body, excluding the XMP segment
+            this value is written into) -- see the module docstring.
+            Required (no default) since, unlike ``primary_padding``, there
+            is no safe zero-value fallback that keeps this attribute
+            meaningful.
+        primary_padding: ``Item:Padding`` for the Primary item. Confirmed
+            (both samples) to equal the byte length of whatever marker
+            sits between JPEG EOI and the actual video item -- pass
+            ``len(WHATSAPP_MOTION_MARKER)`` when that marker is used, or
+            ``0`` (the default) when it is not.
 
     Returns:
         The full XMP packet, starting directly with ``<x:xmpmeta`` (no
@@ -153,10 +172,13 @@ def build_motion_photo_xmp(
         embedded in an APP1 JPEG segment.
 
     Raises:
-        ValueError: If ``video_length_bytes`` is not a positive integer.
+        ValueError: If ``video_length_bytes`` is not a positive integer,
+            or if ``primary_length`` is not provided.
     """
     if video_length_bytes <= 0:
         raise ValueError("video_length_bytes must be a positive integer")
+    if primary_length is None:
+        raise ValueError("primary_length must be provided (see docstring)")
 
     legacy_block = ""
     if include_legacy_microvideo_tags:
@@ -169,6 +191,8 @@ def build_motion_photo_xmp(
         video_length=int(video_length_bytes),
         timestamp_us=int(presentation_timestamp_us),
         legacy_block=legacy_block,
+        primary_length=int(primary_length),
+        primary_padding=int(primary_padding),
     )
     return text.encode("utf-8")
 

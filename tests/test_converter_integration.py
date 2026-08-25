@@ -246,3 +246,57 @@ def test_extract_video_from_missing_file_raises(tmp_path: Path) -> None:
 
     with pytest.raises(ConversionError):
         extract_video_from_motion_photo(tmp_path / "missing.jpg", tmp_path / "out.mp4")
+
+
+@requires_ffmpeg
+def test_primary_item_length_matches_confirmed_whatsapp_formula(
+    sample_video: Path, tmp_path: Path
+) -> None:
+    """
+    Regression test: the XMP's Primary item Item:Length must equal the
+    JPEG's total size EXCLUDING its own XMP APP1 segment -- confirmed via
+    two independent genuine WhatsApp-relayed Motion Photo samples (one
+    iPhone-origin, one Xiaomi-origin). Item:Padding must equal the
+    WhatsApp marker's length (24) when the marker is enabled (the
+    default).
+    """
+    import re
+
+    from v2mp.jpeg import WHATSAPP_MOTION_MARKER, find_eoi_index, iter_markers
+    from v2mp.validator import extract_xmp_bytes
+
+    output_path = tmp_path / "output.jpg"
+    convert_video_to_motion_photo(sample_video, output_path, ConversionConfig(overwrite=True))
+
+    data = output_path.read_bytes()
+    eoi_index = find_eoi_index(data)
+    eoi_end = eoi_index + 2
+
+    xmp_segment_size = next(m.length for m in iter_markers(data) if m.marker == "APP1")
+    # (there may be more than one APP1 if Exif is also APP1 -- but XMP is
+    # the last one before EOI in our layout; find it precisely instead)
+    jpeg_bytes = data[:eoi_end]
+    xmp_bytes = extract_xmp_bytes(jpeg_bytes)
+    assert xmp_bytes is not None
+
+    match = re.search(r'Item:Semantic="Primary"[^/]*Item:Length="(\d+)"', xmp_bytes.decode())
+    assert match is not None
+    declared_primary_length = int(match.group(1))
+
+    padding_match = re.search(r'Item:Semantic="Primary"[^/]*Item:Padding="(\d+)"', xmp_bytes.decode())
+    assert padding_match is not None
+    declared_primary_padding = int(padding_match.group(1))
+
+    # Find the actual XMP APP1 segment's own total length (marker+len+payload).
+    markers = iter_markers(data)
+    xmp_marker_info = None
+    for m in markers:
+        if m.marker == "APP1":
+            candidate_payload = data[m.offset + 4 : m.offset + m.length]
+            if candidate_payload.startswith(b"http://ns.adobe.com/xap/1.0/\x00"):
+                xmp_marker_info = m
+    assert xmp_marker_info is not None
+
+    expected_primary_length = eoi_end - xmp_marker_info.length
+    assert declared_primary_length == expected_primary_length
+    assert declared_primary_padding == len(WHATSAPP_MOTION_MARKER)

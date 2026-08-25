@@ -157,6 +157,13 @@ function insertAfterApp0(body, newSegments) {
   return concatBytes([body.slice(0, insertionPoint), concatBytes(newSegments), body.slice(insertionPoint)]);
 }
 
+function buildJpegBody(coverJpegBytes, postApp0Segments, ensureApp0Segment) {
+  let body = stripSoi(coverJpegBytes);
+  if (ensureApp0Segment) body = ensureApp0Present(body, ensureApp0Segment);
+  if (postApp0Segments && postApp0Segments.length) body = insertAfterApp0(body, postApp0Segments);
+  return body;
+}
+
 function assembleMotionPhoto(
   coverJpegBytes,
   videoBytes,
@@ -165,9 +172,7 @@ function assembleMotionPhoto(
   ensureApp0Segment,
   whatsappMarker
 ) {
-  let body = stripSoi(coverJpegBytes);
-  if (ensureApp0Segment) body = ensureApp0Present(body, ensureApp0Segment);
-  if (postApp0Segments && postApp0Segments.length) body = insertAfterApp0(body, postApp0Segments);
+  const body = buildJpegBody(coverJpegBytes, postApp0Segments, ensureApp0Segment);
   const header = concatBytes(headerSegments);
   const marker = whatsappMarker || new Uint8Array(0);
   return concatBytes([JPEG_SOI, header, body, marker, videoBytes]);
@@ -394,7 +399,9 @@ const XMP_TEMPLATE_PARTS = [
   '          <rdf:li rdf:parseType="Resource">\n',
   "            <Container:Item\n",
   '              Item:Mime="image/jpeg"\n',
-  '              Item:Semantic="Primary"/>\n',
+  '              Item:Semantic="Primary"\n',
+  '              Item:Length="{primary_length}"\n',
+  '              Item:Padding="{primary_padding}"/>\n',
   "          </rdf:li>\n",
   '          <rdf:li rdf:parseType="Resource">\n',
   "            <Container:Item\n",
@@ -418,8 +425,17 @@ const LEGACY_MICROVIDEO_BLOCK_PARTS = [
   '\n      GCamera:MicroVideoPresentationTimestampUs="{timestamp_us}"',
 ].join("");
 
-function buildMotionPhotoXmp(videoLengthBytes, presentationTimestampUs = 0, includeLegacyMicroVideoTags = true) {
+function buildMotionPhotoXmp(
+  videoLengthBytes,
+  presentationTimestampUs = 0,
+  includeLegacyMicroVideoTags = true,
+  primaryLength = null,
+  primaryPadding = 0
+) {
   if (videoLengthBytes <= 0) throw new Error("videoLengthBytes must be a positive integer");
+  if (primaryLength === null || primaryLength === undefined) {
+    throw new Error("primaryLength must be provided (see v2mp/xmp.py build_motion_photo_xmp docstring)");
+  }
   const videoLengthStr = String(Math.trunc(videoLengthBytes));
   const timestampStr = String(Math.trunc(presentationTimestampUs));
 
@@ -430,13 +446,15 @@ function buildMotionPhotoXmp(videoLengthBytes, presentationTimestampUs = 0, incl
       )
     : "";
 
-  // .replaceAll (not .replace) matters here: "{timestamp_us}" appears
-  // twice once the legacy block is included (once for MotionPhoto*, once
-  // for MicroVideo*) -- a plain .replace() would silently leave the
-  // second occurrence as the literal placeholder text.
+  // .replaceAll (not .replace) matters here: "{timestamp_us}" and
+  // "{video_length}" each appear more than once once the legacy block is
+  // included -- a plain .replace() would silently leave later occurrences
+  // as the literal placeholder text.
   const text = XMP_TEMPLATE_PARTS.replaceAll("{legacy_block}", legacyBlock)
     .replaceAll("{video_length}", videoLengthStr)
-    .replaceAll("{timestamp_us}", timestampStr);
+    .replaceAll("{timestamp_us}", timestampStr)
+    .replaceAll("{primary_length}", String(Math.trunc(primaryLength)))
+    .replaceAll("{primary_padding}", String(Math.trunc(primaryPadding)));
   return strToBytes(text);
 }
 
@@ -1032,13 +1050,33 @@ async function _runConvert(file, options, onStatus) {
   const cover = await extractCoverFrameWithFallback(videoBytes, options, onStatus);
 
   onStatus("Building metadata…");
-  const headerSegments = [buildExifSegment({ imageWidth: cover.width, imageHeight: cover.height })];
-  if (options.enableXiaomi) headerSegments.push(buildXiaomiSegment());
-  const xmpPacket = buildMotionPhotoXmp(videoBytes.length, 0, options.legacyMicrovideoTags !== false);
-  headerSegments.push(buildXmpSegmentRaw(xmpPacket));
-
+  const exifSegment = buildExifSegment({ imageWidth: cover.width, imageHeight: cover.height });
+  const xiaomiSegment = options.enableXiaomi ? buildXiaomiSegment() : new Uint8Array(0);
   const postApp0Segments = options.embedIcc ? buildIccProfileSegment() : [];
   const jfifSegment = buildJfifSegment();
+
+  // Compute the JPEG's total size EXCLUDING the XMP segment (i.e. SOI +
+  // Exif + Xiaomi APP4 + body-with-JFIF/ICC), since the XMP itself hasn't
+  // been built yet and can't be part of this. This is exactly the value
+  // confirmed (via two independent genuine WhatsApp-relayed Motion Photo
+  // samples) to belong in the XMP's Primary item Item:Length -- see
+  // v2mp/xmp.py's build_motion_photo_xmp docstring.
+  const bodyForSizing = buildJpegBody(cover.bytes, postApp0Segments, jfifSegment);
+  const primaryLength = JPEG_SOI.length + exifSegment.length + xiaomiSegment.length + bodyForSizing.length;
+  const useWhatsappMarker = options.whatsappMarker !== false;
+  const primaryPadding = useWhatsappMarker ? WHATSAPP_MOTION_MARKER.length : 0;
+
+  const xmpPacket = buildMotionPhotoXmp(
+    videoBytes.length,
+    0,
+    options.legacyMicrovideoTags !== false,
+    primaryLength,
+    primaryPadding
+  );
+
+  const headerSegments = [exifSegment];
+  if (options.enableXiaomi) headerSegments.push(xiaomiSegment);
+  headerSegments.push(buildXmpSegmentRaw(xmpPacket));
 
   onStatus("Assembling motion photo…");
   const assembled = assembleMotionPhoto(
@@ -1047,7 +1085,7 @@ async function _runConvert(file, options, onStatus) {
     headerSegments,
     postApp0Segments,
     jfifSegment,
-    options.whatsappMarker !== false ? WHATSAPP_MOTION_MARKER : null
+    useWhatsappMarker ? WHATSAPP_MOTION_MARKER : null
   );
 
   const validation = validateMotionPhoto(assembled);

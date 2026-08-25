@@ -73,7 +73,7 @@ def test_build_xiaomi_segment_custom_payload() -> None:
 
 
 def test_build_xmp_segment_wraps_identifier_and_packet() -> None:
-    xmp_packet = build_motion_photo_xmp(video_length_bytes=1000)
+    xmp_packet = build_motion_photo_xmp(video_length_bytes=1000, primary_length=5000)
     segment = build_xmp_segment(xmp_packet)
     assert segment[1] == JPEG_APP1
     payload = segment[4:]
@@ -82,7 +82,7 @@ def test_build_xmp_segment_wraps_identifier_and_packet() -> None:
 
 
 def test_segment_length_field_matches_actual_size() -> None:
-    xmp_packet = build_motion_photo_xmp(video_length_bytes=555)
+    xmp_packet = build_motion_photo_xmp(video_length_bytes=555, primary_length=5000)
     segment = build_xmp_segment(xmp_packet)
     declared_len = int.from_bytes(segment[2:4], "big")
     assert declared_len == len(segment) - 2

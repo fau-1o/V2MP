@@ -17,7 +17,7 @@ def _build_synthetic_motion_photo(
     corrupt_length: bool = False,
 ) -> Path:
     declared_length = len(minimal_mp4_bytes) + (100 if corrupt_length else 0)
-    xmp_packet = build_motion_photo_xmp(video_length_bytes=declared_length)
+    xmp_packet = build_motion_photo_xmp(video_length_bytes=declared_length, primary_length=len(minimal_jpeg_bytes))
     xmp_segment = build_xmp_segment(xmp_packet)
 
     combined = assemble_motion_photo(minimal_jpeg_bytes, minimal_mp4_bytes, [xmp_segment])
@@ -72,7 +72,7 @@ def test_validator_passes_with_whatsapp_marker(
     """
     from v2mp.jpeg import WHATSAPP_MOTION_MARKER
 
-    xmp_packet = build_motion_photo_xmp(video_length_bytes=len(minimal_mp4_bytes))
+    xmp_packet = build_motion_photo_xmp(video_length_bytes=len(minimal_mp4_bytes), primary_length=len(minimal_jpeg_bytes))
     xmp_segment = build_xmp_segment(xmp_packet)
 
     combined = assemble_motion_photo(
@@ -96,7 +96,7 @@ def test_validator_output_size_check_accounts_for_marker(
     """The total-size check must not be fooled by the marker's extra bytes."""
     from v2mp.jpeg import WHATSAPP_MOTION_MARKER
 
-    xmp_packet = build_motion_photo_xmp(video_length_bytes=len(minimal_mp4_bytes))
+    xmp_packet = build_motion_photo_xmp(video_length_bytes=len(minimal_mp4_bytes), primary_length=len(minimal_jpeg_bytes))
     xmp_segment = build_xmp_segment(xmp_packet)
     combined = assemble_motion_photo(
         minimal_jpeg_bytes,
