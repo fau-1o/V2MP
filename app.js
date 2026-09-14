@@ -399,9 +399,7 @@ const XMP_TEMPLATE_PARTS = [
   '          <rdf:li rdf:parseType="Resource">\n',
   "            <Container:Item\n",
   '              Item:Mime="image/jpeg"\n',
-  '              Item:Semantic="Primary"\n',
-  '              Item:Length="{primary_length}"\n',
-  '              Item:Padding="{primary_padding}"/>\n',
+  '              Item:Semantic="Primary"{primary_attrs}/>\n',
   "          </rdf:li>\n",
   '          <rdf:li rdf:parseType="Resource">\n',
   "            <Container:Item\n",
@@ -425,6 +423,33 @@ const LEGACY_MICROVIDEO_BLOCK_PARTS = [
   '\n      GCamera:MicroVideoPresentationTimestampUs="{timestamp_us}"',
 ].join("");
 
+/**
+ * Extra attributes for the Primary item, inserted only when
+ * primaryLength is provided to buildMotionPhotoXmp -- see its docstring.
+ * Only meaningful together with a marker/preamble inserted before the
+ * video, which is NOT the default (see whatsappMarker option).
+ */
+const PRIMARY_LENGTH_PADDING_BLOCK_PARTS = [
+  '\n              Item:Length="{primary_length}"',
+  '\n              Item:Padding="{primary_padding}"',
+].join("");
+
+/**
+ * Build a complete Google Motion Photo XMP packet.
+ *
+ * primaryLength/primaryPadding default to omitted entirely (no
+ * Item:Length/Item:Padding on the Primary item at all) -- this matches
+ * BOTH the original Xiaomi reference AND a WhatsApp-recognized
+ * third-party ("Wink") sample, character-for-character. An earlier
+ * version of this function required primaryLength and always wrote
+ * these attributes, based on a formula confirmed only in files
+ * downloaded *back* from WhatsApp after sending -- evidence (Wink's own,
+ * simpler, WhatsApp-recognized output) now suggests that formula is a
+ * WhatsApp server-side relay/transcoding artifact, not something the
+ * outgoing file needs before being recognized as a Motion Photo. Only
+ * pass primaryLength if you have a specific reason to (e.g. matching a
+ * marker/preamble you're also adding via the whatsappMarker option).
+ */
 function buildMotionPhotoXmp(
   videoLengthBytes,
   presentationTimestampUs = 0,
@@ -433,9 +458,6 @@ function buildMotionPhotoXmp(
   primaryPadding = 0
 ) {
   if (videoLengthBytes <= 0) throw new Error("videoLengthBytes must be a positive integer");
-  if (primaryLength === null || primaryLength === undefined) {
-    throw new Error("primaryLength must be provided (see v2mp/xmp.py build_motion_photo_xmp docstring)");
-  }
   const videoLengthStr = String(Math.trunc(videoLengthBytes));
   const timestampStr = String(Math.trunc(presentationTimestampUs));
 
@@ -446,15 +468,22 @@ function buildMotionPhotoXmp(
       )
     : "";
 
+  const primaryAttrs =
+    primaryLength !== null && primaryLength !== undefined
+      ? PRIMARY_LENGTH_PADDING_BLOCK_PARTS.replaceAll(
+          "{primary_length}",
+          String(Math.trunc(primaryLength))
+        ).replaceAll("{primary_padding}", String(Math.trunc(primaryPadding)))
+      : "";
+
   // .replaceAll (not .replace) matters here: "{timestamp_us}" and
   // "{video_length}" each appear more than once once the legacy block is
   // included -- a plain .replace() would silently leave later occurrences
   // as the literal placeholder text.
   const text = XMP_TEMPLATE_PARTS.replaceAll("{legacy_block}", legacyBlock)
+    .replaceAll("{primary_attrs}", primaryAttrs)
     .replaceAll("{video_length}", videoLengthStr)
-    .replaceAll("{timestamp_us}", timestampStr)
-    .replaceAll("{primary_length}", String(Math.trunc(primaryLength)))
-    .replaceAll("{primary_padding}", String(Math.trunc(primaryPadding)));
+    .replaceAll("{timestamp_us}", timestampStr);
   return strToBytes(text);
 }
 
@@ -1055,16 +1084,20 @@ async function _runConvert(file, options, onStatus) {
   const postApp0Segments = options.embedIcc ? buildIccProfileSegment() : [];
   const jfifSegment = buildJfifSegment();
 
-  // Compute the JPEG's total size EXCLUDING the XMP segment (i.e. SOI +
-  // Exif + Xiaomi APP4 + body-with-JFIF/ICC), since the XMP itself hasn't
-  // been built yet and can't be part of this. This is exactly the value
-  // confirmed (via two independent genuine WhatsApp-relayed Motion Photo
-  // samples) to belong in the XMP's Primary item Item:Length -- see
-  // v2mp/xmp.py's build_motion_photo_xmp docstring.
-  const bodyForSizing = buildJpegBody(cover.bytes, postApp0Segments, jfifSegment);
-  const primaryLength = JPEG_SOI.length + exifSegment.length + xiaomiSegment.length + bodyForSizing.length;
-  const useWhatsappMarker = options.whatsappMarker !== false;
-  const primaryPadding = useWhatsappMarker ? WHATSAPP_MOTION_MARKER.length : 0;
+  // Off by default: evidence from a third-party converter ("Wink") whose
+  // output -- with no marker at all -- IS recognized by WhatsApp's send
+  // picker suggests this marker (and the Primary Item:Length/Padding it
+  // requires, computed below) is an artifact of WhatsApp's own
+  // server-side relay/transcoding, not something the outgoing file
+  // needs. See v2mp/xmp.py's build_motion_photo_xmp docstring.
+  const useWhatsappMarker = options.whatsappMarker === true;
+  let primaryLength = null;
+  let primaryPadding = 0;
+  if (useWhatsappMarker) {
+    const bodyForSizing = buildJpegBody(cover.bytes, postApp0Segments, jfifSegment);
+    primaryLength = JPEG_SOI.length + exifSegment.length + xiaomiSegment.length + bodyForSizing.length;
+    primaryPadding = WHATSAPP_MOTION_MARKER.length;
+  }
 
   const xmpPacket = buildMotionPhotoXmp(
     videoBytes.length,
