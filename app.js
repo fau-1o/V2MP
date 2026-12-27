@@ -889,7 +889,9 @@ async function trimVideo(ffmpeg, videoBytes, start, end) {
   const args = ["-y"];
   if (start !== null && start !== undefined && start !== "") args.push("-ss", String(start));
   args.push("-i", inName);
-  if (end !== null && end !== undefined && end !== "") args.push("-to", String(end));
+  if (end !== null && end !== undefined && end !== "") {
+    args.push("-t", String(Number(end) - (Number(start) || 0)));
+  }
   args.push("-c", "copy", outName);
 
   await ffmpeg.exec(args);
@@ -905,6 +907,55 @@ async function stripAudio(ffmpeg, videoBytes) {
   const outName = "noaudio_out_" + Math.random().toString(36).slice(2) + ".mp4";
   await ffmpeg.writeFile(inName, videoBytes);
   await ffmpeg.exec(["-y", "-i", inName, "-c:v", "copy", "-an", outName]);
+  const data = await ffmpeg.readFile(outName);
+  await safeDelete(ffmpeg, inName);
+  await safeDelete(ffmpeg, outName);
+  return new Uint8Array(data);
+}
+
+const COMPAT_MAX_SECONDS = 3;
+
+async function probeDuration(blob) {
+  const url = URL.createObjectURL(blob);
+  const video = document.createElement("video");
+  video.preload = "metadata";
+  try {
+    return await new Promise((resolve) => {
+      video.onloadedmetadata = () => resolve(Number.isFinite(video.duration) ? video.duration : 0);
+      video.onerror = () => resolve(0); // codec the browser can't read; ffmpeg may still handle it
+      video.src = url;
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** Pick a clip of at most COMPAT_MAX_SECONDS that contains the cover time. */
+function compatWindow(duration, trimStart, trimEnd, coverTime) {
+  const lo = Number(trimStart) || 0;
+  const hi = Number(trimEnd) || duration || lo + Math.max(COMPAT_MAX_SECONDS, coverTime - lo + 0.5);
+  const length = Math.min(COMPAT_MAX_SECONDS, Math.max(0.1, hi - lo));
+  const start = Math.max(lo, Math.min(coverTime - length / 2, hi - length));
+  return { start, length };
+}
+
+/** Re-encode to H.264 + AAC in MP4, max 1920 px and 30 fps, moov atom first. */
+async function makeCompatibleVideo(ffmpeg, videoBytes, { start, length }, removeAudio) {
+  const id = Math.random().toString(36).slice(2);
+  const inName = `compat_in_${id}.mp4`;
+  const outName = `compat_out_${id}.mp4`;
+  await ffmpeg.writeFile(inName, videoBytes);
+  const audio = removeAudio
+    ? ["-an"]
+    : ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2"];
+  const code = await ffmpeg.exec([
+    "-y", "-ss", start.toFixed(3), "-i", inName, "-t", length.toFixed(3),
+    "-map", "0:v:0", ...audio,
+    "-vf", "scale='trunc(iw*min(1,1920/max(iw,ih))/2)*2':'trunc(ih*min(1,1920/max(iw,ih))/2)*2',fps=30,format=yuv420p",
+    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+    "-map_metadata", "-1", "-movflags", "+faststart", outName,
+  ]);
+  if (code !== 0) throw new Error(`Could not re-encode the video (ffmpeg exit code ${code})`);
   const data = await ffmpeg.readFile(outName);
   await safeDelete(ffmpeg, inName);
   await safeDelete(ffmpeg, outName);
@@ -1048,7 +1099,7 @@ async function readJpegDimensionsFallback(jpegBytes) {
 // =====================================================================
 
 async function convertVideoToMotionPhoto(file, options, onStatus) {
-  const needsFfmpeg = Boolean(options.trimStart || options.trimEnd || options.stripAudio);
+  const needsFfmpeg = Boolean(options.compatMode || options.trimStart || options.trimEnd || options.stripAudio);
   if (needsFfmpeg) {
     return withFfmpegRetry(() => _runConvert(file, options, onStatus), onStatus);
   }
@@ -1061,22 +1112,41 @@ async function convertVideoToMotionPhoto(file, options, onStatus) {
 async function _runConvert(file, options, onStatus) {
   let videoBytes = new Uint8Array(await file.arrayBuffer());
 
-  if (options.trimStart || options.trimEnd) {
-    onStatus("Loading ffmpeg to trim the video…");
+  // Cover time on the ORIGINAL timeline; converted below to the clip's timeline.
+  let coverTime =
+    options.frameIndex !== null ? options.frameIndex / 30 : parseFloat(options.timestamp) || 0;
+  let clipStart = Number(options.trimStart) || 0;
+
+  if (options.compatMode) {
+    const duration = await probeDuration(file);
+    const clip = compatWindow(duration, options.trimStart, options.trimEnd, coverTime);
+    clipStart = clip.start;
+    onStatus("Loading ffmpeg…");
     const ffmpeg = await getFfmpeg();
-    onStatus("Trimming video…");
-    videoBytes = await trimVideo(ffmpeg, videoBytes, options.trimStart, options.trimEnd);
+    onStatus("Re-encoding for compatibility (this can take a while)…");
+    videoBytes = await makeCompatibleVideo(ffmpeg, videoBytes, clip, options.stripAudio);
+  } else {
+    if (options.trimStart || options.trimEnd) {
+      onStatus("Loading ffmpeg to trim the video…");
+      const ffmpeg = await getFfmpeg();
+      onStatus("Trimming video…");
+      videoBytes = await trimVideo(ffmpeg, videoBytes, options.trimStart, options.trimEnd);
+    }
+    if (options.stripAudio) {
+      onStatus("Loading ffmpeg to remove audio…");
+      const ffmpeg = await getFfmpeg();
+      onStatus("Removing audio…");
+      videoBytes = await stripAudio(ffmpeg, videoBytes);
+    }
   }
 
-  if (options.stripAudio) {
-    onStatus("Loading ffmpeg to remove audio…");
-    const ffmpeg = await getFfmpeg();
-    onStatus("Removing audio…");
-    videoBytes = await stripAudio(ffmpeg, videoBytes);
-  }
-
+  coverTime = Math.max(0, coverTime - clipStart);
   onStatus("Extracting cover frame…");
-  const cover = await extractCoverFrameWithFallback(videoBytes, options, onStatus);
+  const cover = await extractCoverFrameWithFallback(
+    videoBytes,
+    { timestamp: String(coverTime), frameIndex: null, auto: options.auto },
+    onStatus
+  );
 
   onStatus("Building metadata…");
   const exifSegment = buildExifSegment({ imageWidth: cover.width, imageHeight: cover.height });
@@ -1101,7 +1171,7 @@ async function _runConvert(file, options, onStatus) {
 
   const xmpPacket = buildMotionPhotoXmp(
     videoBytes.length,
-    0,
+    Math.round(coverTime * 1e6),
     options.legacyMicrovideoTags !== false,
     primaryLength,
     primaryPadding
@@ -1616,6 +1686,7 @@ window.addEventListener("unhandledrejection", (event) => {
       timestamp,
       frameIndex,
       auto: false,
+      compatMode: document.getElementById("compatMode").checked,
       stripAudio: !document.getElementById("keepAudio").checked,
       enableXiaomi: document.getElementById("enableXiaomi").checked,
       embedIcc: document.getElementById("embedIcc").checked,
@@ -1673,7 +1744,7 @@ window.addEventListener("unhandledrejection", (event) => {
         });
         const blob = new Blob([result.bytes], { type: "image/jpeg" });
         entry.downloadUrl = URL.createObjectURL(blob);
-        entry.outputName = entry.file.name.replace(/\.[^.]+$/, "") + ".jpg";
+        entry.outputName = entry.file.name.replace(/\.[^.]+$/, "") + ".MP.jpg";
         entry.status = "Done";
       } catch (err) {
         console.error(err);
